@@ -1,0 +1,19 @@
+# Python environment and caches
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets (ANTHROPIC_API_KEY lives here)
+.env
+
+# Real business data never gets committed. The synthetic dataset will be
+# re-allowed explicitly when it exists (Phase 4).
+*.csv
+*.parquet
+*.db
+*.sqlite
+
+# Scratch notebooks: their saved outputs contain real ledger data
+*.ipynb
+.ipynb_checkpoints/
