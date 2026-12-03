@@ -74,10 +74,13 @@ class EntryKind(StrEnum):
 class Entry:
     """One row of the ledger: an Item, a Lot or an Expense."""
 
+    id: str
+    name: str
     kind: EntryKind
     status: LedgerStatus
     cost_basis: Decimal
     sale_proceeds: Decimal | None
+    date_acquired: date | None
     date_moved: date | None
 
     @property
