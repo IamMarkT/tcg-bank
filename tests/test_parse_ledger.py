@@ -4,27 +4,10 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from factories import row
 
 from tcg_bank.domain import Entry, EntryKind, status_from_ledger
 from tcg_bank.ingest import parse_ledger
-
-
-def row(**overrides):
-    """A ledger row as the CSV export spells it: a valid Sold Single by default."""
-    columns = {
-        "ID": "3",
-        "Name / Set": "Jolteon ex - Prismatic Evolution",
-        "Type": "Singles",
-        "Status": "Sold",
-        "My Cost": "$95.83",
-        "Sell Price": "$170.00",
-        "Date Acquired": "09/11/2025",
-        "Date Moved": "01/10/2026",
-        "Profit": "$74.17",
-        "Notes": "Bought at a show",
-    }
-    columns.update(overrides)
-    return columns
 
 
 def test_valid_row_becomes_an_entry():

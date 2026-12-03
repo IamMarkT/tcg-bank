@@ -20,6 +20,7 @@ from tcg_bank.domain import (
     EntryKind,
     LedgerStatus,
     State,
+    realized_profit,
     status_from_ledger,
 )
 
@@ -162,3 +163,83 @@ def read_ledger_csv(path: Path) -> ImportResult:
     # utf-8-sig drops the byte-order mark Notion writes at the start of the file.
     with open(path, encoding="utf-8-sig", newline="") as f:
         return parse_ledger(csv.DictReader(f))
+
+
+@dataclass(frozen=True)
+class GapLine:
+    """One cause of the difference between Notion's Profit and Realized Profit."""
+
+    cause: str
+    amount: Decimal
+    row_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ProfitGap:
+    notion_total: Decimal
+    computed_total: Decimal
+    lines: tuple[GapLine, ...]
+
+
+_PROFIT_BEARING = {Disposal.SOLD, Disposal.LOST}
+_ONE_CENT = Decimal("0.01")
+
+
+def _notion_profit(raw: Mapping[str, str], start: date, end: date) -> Decimal | None:
+    """Notion's stored Profit for a row that should carry profit in the period, else None."""
+    try:
+        status = status_from_ledger(raw["Status"])
+        moved = _parse_date(raw["Date Moved"])
+    except ValueError:
+        return None
+    if status.disposal not in _PROFIT_BEARING or not start <= moved <= end:
+        return None
+    return _parse_money(raw["Profit"])
+
+
+def _cause_of(entry: Entry, difference: Decimal) -> str:
+    """Why an imported row's Realized Profit differs from Notion's stored Profit."""
+    if not entry.is_item:
+        return "not_an_item"
+    if abs(difference) <= _ONE_CENT:
+        return "rounding"
+    return "stored_profit_differs"
+
+
+def profit_gap(rows: Iterable[Mapping[str, str]], start: date, end: date) -> ProfitGap:
+    """Reconcile Notion's stored Profit with Realized Profit (ADR-0001) for a period.
+
+    notion_total + the amounts of all lines == computed_total.
+    """
+    rows = list(rows)
+    imported = parse_ledger(rows)
+    entries = {e.id: e for e in imported.entries}
+    drop_reasons = {i.row_id: i.rule for i in imported.issues if i.row_id not in entries}
+
+    notion_total = Decimal("0")
+    by_cause: dict[str, list[tuple[str, Decimal]]] = {}
+    for raw in rows:
+        stored = _notion_profit(raw, start, end)
+        if stored is None:
+            continue
+        notion_total += stored
+        row_id = raw["ID"]
+        if row_id in drop_reasons:
+            by_cause.setdefault(drop_reasons[row_id], []).append((row_id, -stored))
+            continue
+        entry = entries[row_id]
+        difference = realized_profit([entry], start, end) - stored
+        if difference:
+            by_cause.setdefault(_cause_of(entry, difference), []).append((row_id, difference))
+
+    lines = tuple(
+        GapLine(
+            cause, sum((amount for _, amount in found), Decimal("0")), tuple(i for i, _ in found)
+        )
+        for cause, found in by_cause.items()
+    )
+    return ProfitGap(
+        notion_total=notion_total,
+        computed_total=realized_profit(entries.values(), start, end),
+        lines=lines,
+    )
