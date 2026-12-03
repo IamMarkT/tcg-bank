@@ -4,10 +4,12 @@ The ledger is read-only: nothing here fixes data. Rows that break a rule are
 reported as issues instead (see the data-quality report).
 """
 
+import csv
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Annotated
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator
@@ -153,3 +155,10 @@ def parse_ledger(rows: Iterable[Mapping[str, str]]) -> ImportResult:
             )
         )
     return result
+
+
+def read_ledger_csv(path: Path) -> ImportResult:
+    """Parse a Notion CSV export of the ledger."""
+    # utf-8-sig drops the byte-order mark Notion writes at the start of the file.
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        return parse_ledger(csv.DictReader(f))
