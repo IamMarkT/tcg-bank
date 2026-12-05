@@ -110,6 +110,10 @@ _Avoid_: Split payment
 
 ### Working with the ledger
 
+**Snapshot**:
+The ledger as it stood in one export from Notion. Snapshots are never changed; the newest one is the current ledger, and earlier ones are its history.
+_Avoid_: Run, import, version
+
 **Suggestion**:
 A change to the ledger that Claude proposes and the owner applies by hand in Notion. It is open until it is applied or dismissed, and closes automatically when a later import shows the fix.
 _Avoid_: Fix, edit, correction
