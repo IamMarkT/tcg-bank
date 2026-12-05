@@ -9,6 +9,9 @@ dependencies = [
     "sqlmodel>=0.0.50",
 ]
 
+[project.scripts]
+tcg-bank = "tcg_bank.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8",
