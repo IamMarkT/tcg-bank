@@ -39,6 +39,15 @@ def test_bad_row_becomes_an_issue_and_the_rest_still_import():
     assert "Type" in issue.message
 
 
+def test_repeated_id_keeps_the_first_row_and_reports_the_rest():
+    first = row(ID="5", **{"Name / Set": "Mew ex - 151"})
+    repeat = row(ID="5", **{"Name / Set": "Mewtwo ex - 151"})
+    result = parse_ledger([first, repeat])
+
+    assert [(e.id, e.name) for e in result.entries] == [("5", "Mew ex - 151")]
+    assert [(i.row_id, i.rule) for i in result.issues] == [("5", "duplicate_id")]
+
+
 def test_unknown_status_becomes_an_issue():
     [issue] = parse_ledger([row(Status="Invetory")]).issues
     assert issue.rule == "invalid_cell"
@@ -52,12 +61,25 @@ def test_sold_row_without_sell_price_is_dropped_and_reported(status):
     assert [(i.row_id, i.rule) for i in result.issues] == [("77", "sold_without_price")]
 
 
-@pytest.mark.parametrize("status", ["Sold", "Traded", "Ripped", "Lost"])
-def test_disposed_row_without_date_moved_is_kept_and_reported(status):
+def undated_disposal(status, acquired):
     sell_price = "$170.00" if status == "Sold" else ""
-    result = parse_ledger(
-        [row(ID="88", Status=status, **{"Date Moved": "", "Sell Price": sell_price})]
+    return row(
+        ID="88",
+        Status=status,
+        **{"Date Moved": "", "Sell Price": sell_price, "Date Acquired": acquired},
     )
+
+
+@pytest.mark.parametrize("status", ["Sold", "Traded", "Ripped", "Lost"])
+def test_undated_disposal_acquired_before_2026_is_pre_tracking_history(status):
+    result = parse_ledger([undated_disposal(status, acquired="12/31/2025")])
+    assert [e.id for e in result.entries] == ["88"]
+    assert [(i.row_id, i.rule) for i in result.issues] == [("88", "pre_tracking_history")]
+
+
+@pytest.mark.parametrize("acquired", ["01/01/2026", ""])
+def test_undated_disposal_not_known_to_predate_2026_is_an_issue(acquired):
+    result = parse_ledger([undated_disposal("Sold", acquired)])
     assert [e.id for e in result.entries] == ["88"]
     assert [(i.row_id, i.rule) for i in result.issues] == [("88", "disposed_without_date")]
 

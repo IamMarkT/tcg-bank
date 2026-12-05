@@ -48,6 +48,10 @@ _Avoid_: NULL, unknown
 An Item that has permanently left the business: Sold, Traded, Ripped, or Lost.
 _Avoid_: Moved, gone, closed
 
+**Pre-Tracking History**:
+Items Disposed before 2026, when Date Moved was not yet recorded. They count as Disposed but fall in no period. An undated Disposed Item acquired in 2026 or later is not Pre-Tracking History: its Date Moved is missing.
+_Avoid_: Undated, legacy, missing date
+
 **Complete**:
 A Lot or Expense whose transaction is finished. It is the Lot/Expense counterpart of Disposed.
 _Avoid_: Done, closed
