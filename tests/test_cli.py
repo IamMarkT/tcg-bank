@@ -1,0 +1,70 @@
+"""Phase 3, seam 3: the `tcg-bank import` command."""
+
+import pytest
+from factories import write_export
+
+from tcg_bank.cli import main
+
+
+@pytest.fixture(autouse=True)
+def database(tmp_path, monkeypatch):
+    path = tmp_path / "test.db"
+    monkeypatch.setenv("TCG_BANK_DB", str(path))
+    return path
+
+
+def test_import_reports_entries_issues_and_the_profit_reconciliation(tmp_path, capsys):
+    exit_code = main(["import", str(write_export(tmp_path)), "--year", "2026"])
+
+    out = capsys.readouterr().out
+    assert exit_code == 0
+    assert "Imported 2 entries" in out
+    assert "sold_without_price: 1" in out
+    # Notion: $74.17 (Jolteon) - $60.00 (Umbreon, no Sell Price) = $14.17.
+    # Ours leaves Umbreon out: $74.17. The $60.00 is explained by that one row.
+    assert "Realized Profit 2026: $74.17" in out
+    assert "Notion's Profit: $14.17" in out
+    assert "sold_without_price: +$60.00 (1 row)" in out
+
+
+def test_pre_tracking_history_is_reported_apart_from_issues(tmp_path, capsys):
+    export = write_export(
+        tmp_path,
+        "Name / Set,Date Acquired,Date Moved,ID,My Cost,Sell Price,Status,Type\n"
+        "Pikachu - Base Set,03/02/2024,,7,$5.00,$12.00,Sold,Singles\n"
+        "Eevee - Jungle,03/02/2024,,8,$4.00,,Traded,Singles\n",
+    )
+
+    main(["import", str(export)])
+
+    out = capsys.readouterr().out
+    assert "Pre-Tracking History: 2 Disposed Items with no Date Moved" in out
+    assert "Issues:" not in out
+
+
+def test_undated_disposal_acquired_in_2026_is_listed_as_an_issue(tmp_path, capsys):
+    export = write_export(
+        tmp_path,
+        "Name / Set,Date Acquired,Date Moved,ID,My Cost,Sell Price,Status,Type\n"
+        "Pikachu - Base Set,03/02/2024,,7,$5.00,$12.00,Sold,Singles\n"
+        "Snorlax - Jungle,02/10/2026,,9,$8.00,$20.00,Sold,Singles\n",
+    )
+
+    main(["import", str(export)])
+
+    out = capsys.readouterr().out
+    assert "Pre-Tracking History: 1 Disposed Items with no Date Moved" in out
+    assert "Issues:\n  disposed_without_date: 1" in out
+
+
+def test_importing_the_same_export_again_saves_nothing_new(tmp_path, capsys):
+    path = str(write_export(tmp_path))
+    main(["import", path])
+    capsys.readouterr()
+
+    exit_code = main(["import", path])
+
+    out = capsys.readouterr().out
+    assert exit_code == 0
+    assert "Already imported as snapshot 1; nothing new saved" in out
+    assert "Imported" not in out

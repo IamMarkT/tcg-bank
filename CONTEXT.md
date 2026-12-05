@@ -48,6 +48,10 @@ _Avoid_: NULL, unknown
 An Item that has permanently left the business: Sold, Traded, Ripped, or Lost.
 _Avoid_: Moved, gone, closed
 
+**Pre-Tracking History**:
+Items Disposed before 2026, when Date Moved was not yet recorded. They count as Disposed but fall in no period. An undated Disposed Item acquired in 2026 or later is not Pre-Tracking History: its Date Moved is missing.
+_Avoid_: Undated, legacy, missing date
+
 **Complete**:
 A Lot or Expense whose transaction is finished. It is the Lot/Expense counterpart of Disposed.
 _Avoid_: Done, closed
@@ -105,6 +109,10 @@ An acquisition paid for with more than one method (for example cash plus a Trade
 _Avoid_: Split payment
 
 ### Working with the ledger
+
+**Snapshot**:
+The ledger as it stood in one export from Notion. Snapshots are never changed; the newest one is the current ledger, and earlier ones are its history.
+_Avoid_: Run, import, version
 
 **Suggestion**:
 A change to the ledger that Claude proposes and the owner applies by hand in Notion. It is open until it is applied or dismissed, and closes automatically when a later import shows the fix.

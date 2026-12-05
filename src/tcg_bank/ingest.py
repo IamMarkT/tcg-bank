@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
@@ -86,12 +87,28 @@ _KINDS = {
 }
 
 
+# Date Moved has been recorded since this date (see Pre-Tracking History in CONTEXT.md).
+TRACKING_STARTED = date(2026, 1, 1)
+
+
+class Rule(StrEnum):
+    """Why a ledger row was reported."""
+
+    INVALID_CELL = "invalid_cell"
+    DUPLICATE_ID = "duplicate_id"
+    SOLD_WITHOUT_PRICE = "sold_without_price"
+    DISPOSED_WITHOUT_DATE = "disposed_without_date"
+    IGNORED_SELL_PRICE = "ignored_sell_price"
+    # Not a mistake to fix: reported so these Items are accounted for.
+    PRE_TRACKING_HISTORY = "pre_tracking_history"
+
+
 @dataclass(frozen=True)
 class Issue:
     """A data-quality problem found in one ledger row."""
 
     row_id: str
-    rule: str
+    rule: Rule
     message: str
 
 
@@ -117,30 +134,47 @@ def _is_blank(raw: Mapping[str, str]) -> bool:
 def parse_ledger(rows: Iterable[Mapping[str, str]]) -> ImportResult:
     """Turn ledger rows into Entries, reporting rows that break a rule as Issues."""
     result = ImportResult()
+    seen_ids: set[str] = set()
     for raw in rows:
         if _is_blank(raw):
             continue
         try:
             row = LedgerRow.model_validate(raw)
         except ValidationError as error:
-            result.issues.append(Issue(raw.get("ID", "?"), "invalid_cell", _describe(error)))
+            result.issues.append(Issue(raw.get("ID", "?"), Rule.INVALID_CELL, _describe(error)))
             continue
+
+        if row.id in seen_ids:
+            result.issues.append(Issue(row.id, Rule.DUPLICATE_ID, "ID already used; left out"))
+            continue
+        seen_ids.add(row.id)
 
         if row.status.disposal == Disposal.SOLD and row.sell_price is None:
             result.issues.append(
-                Issue(row.id, "sold_without_price", "Sold but no Sell Price; left out")
+                Issue(row.id, Rule.SOLD_WITHOUT_PRICE, "Sold but no Sell Price; left out")
             )
             continue
 
         if row.status.state == State.DISPOSED and row.date_moved is None:
-            result.issues.append(
-                Issue(row.id, "disposed_without_date", "Disposed but no Date Moved; in no period")
-            )
+            if row.date_acquired is not None and row.date_acquired < TRACKING_STARTED:
+                result.issues.append(
+                    Issue(row.id, Rule.PRE_TRACKING_HISTORY, "Disposed before 2026; in no period")
+                )
+            else:
+                result.issues.append(
+                    Issue(
+                        row.id,
+                        Rule.DISPOSED_WITHOUT_DATE,
+                        "Disposed but no Date Moved; in no period",
+                    )
+                )
 
         sold = row.status.disposal == Disposal.SOLD
         if not sold and row.sell_price:  # a non-zero amount on a row that wasn't sold
             result.issues.append(
-                Issue(row.id, "ignored_sell_price", f"Sell Price {row.sell_price} on an unsold row")
+                Issue(
+                    row.id, Rule.IGNORED_SELL_PRICE, f"Sell Price {row.sell_price} on an unsold row"
+                )
             )
 
         result.entries.append(
@@ -158,11 +192,16 @@ def parse_ledger(rows: Iterable[Mapping[str, str]]) -> ImportResult:
     return result
 
 
-def read_ledger_csv(path: Path) -> ImportResult:
-    """Parse a Notion CSV export of the ledger."""
+def read_ledger_rows(path: Path) -> list[dict[str, str]]:
+    """The rows of a Notion CSV export, unparsed."""
     # utf-8-sig drops the byte-order mark Notion writes at the start of the file.
     with open(path, encoding="utf-8-sig", newline="") as f:
-        return parse_ledger(csv.DictReader(f))
+        return list(csv.DictReader(f))
+
+
+def read_ledger_csv(path: Path) -> ImportResult:
+    """Parse a Notion CSV export of the ledger."""
+    return parse_ledger(read_ledger_rows(path))
 
 
 @dataclass(frozen=True)

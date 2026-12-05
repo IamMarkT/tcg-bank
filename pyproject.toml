@@ -6,7 +6,11 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "pydantic>=2.14.4",
+    "sqlmodel>=0.0.50",
 ]
+
+[project.scripts]
+tcg-bank = "tcg_bank.cli:main"
 
 [dependency-groups]
 dev = [
