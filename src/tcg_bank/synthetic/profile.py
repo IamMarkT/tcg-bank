@@ -7,8 +7,19 @@ coarse. They are not measured from the real ledger, which stays private.
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
+from enum import StrEnum
 
 from tcg_bank.domain import EntryKind
+
+
+class Exit(StrEnum):
+    """How an Item leaves the business in the simulation, or that it stays."""
+
+    SOLD = "sold"
+    TRADED = "traded"
+    RIPPED = "ripped"
+    LOST = "lost"
+    HELD = "held"
 
 
 def _money(low: str, high: str) -> tuple[Decimal, Decimal]:
@@ -43,13 +54,13 @@ class BusinessProfile:
     partner_split_share: float = 0.05  # bought 50/50: only half the cost is the business's
 
     # How an Item leaves. Whatever isn't listed is still held at the end.
-    card_exits: dict[str, float] = field(
-        default_factory=lambda: {"sold": 0.50, "traded": 0.30, "lost": 0.02}
+    single_and_slab_exits: dict[Exit, float] = field(
+        default_factory=lambda: {Exit.SOLD: 0.50, Exit.TRADED: 0.30, Exit.LOST: 0.02}
     )
-    sealed_exits: dict[str, float] = field(
-        default_factory=lambda: {"sold": 0.25, "traded": 0.25, "ripped": 0.25}
+    sealed_exits: dict[Exit, float] = field(
+        default_factory=lambda: {Exit.SOLD: 0.25, Exit.TRADED: 0.25, Exit.RIPPED: 0.25}
     )
-    personal_collection_share: float = 0.10  # of held Items
+    holding_share: float = 0.10  # of held Items
     unverified_sealed_share: float = 0.30  # of held Sealed bought before 2025
     usual_days_held: tuple[int, int] = (7, 56)
     long_days_held: tuple[int, int] = (57, 180)

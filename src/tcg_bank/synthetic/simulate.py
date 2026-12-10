@@ -11,10 +11,11 @@ import random
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from enum import StrEnum
 
 from tcg_bank.domain import EntryKind
 from tcg_bank.synthetic import names
-from tcg_bank.synthetic.profile import BusinessProfile
+from tcg_bank.synthetic.profile import BusinessProfile, Exit
 
 CENT = Decimal("0.01")
 COLUMNS = (
@@ -37,8 +38,18 @@ _TYPE_LABELS = {
 }
 
 
+class Plant(StrEnum):
+    """A data problem deliberately planted on a row, as the real ledger has them."""
+
+    SOLD_WITHOUT_PRICE = "sold_without_price"
+    ROUNDING = "rounding"
+    DISPOSED_WITHOUT_DATE = "disposed_without_date"
+    IGNORED_SELL_PRICE = "ignored_sell_price"
+    BLANK_TYPE = "blank_type"
+
+
 @dataclass
-class _Record:
+class _Entry:
     """One ledger row as the simulation knows it, before it is written out."""
 
     seq: int  # creation order, to break ties between same-day rows
@@ -50,7 +61,7 @@ class _Record:
     sell: Decimal | None = None
     moved: date | None = None
     # Planted data problems (see _plant).
-    plant: str | None = None
+    plant: Plant | None = None
     stray_sell: Decimal | None = None  # a Sell Price typed onto an unsold row
     profit_error: Decimal = Decimal("0")  # Notion's stored Profit off by a cent
 
@@ -59,7 +70,7 @@ class _Record:
 class _Simulation:
     rng: random.Random
     profile: BusinessProfile
-    records: list[_Record] = field(default_factory=list)
+    entries: list[_Entry] = field(default_factory=list)
     cash_invested: Decimal = Decimal("0")
 
     # --- random helpers -------------------------------------------------
@@ -79,7 +90,7 @@ class _Simulation:
         low, high = (float(b) for b in bounds)
         return Decimal(low * (high / low) ** self.rng.random()).quantize(CENT, ROUND_HALF_UP)
 
-    def split(self, total: Decimal, parts: int) -> list[Decimal]:
+    def allocate(self, total: Decimal, parts: int) -> list[Decimal]:
         """Allocate total over parts in random proportions; the shares sum to total exactly."""
         weights = [self.rng.random() + 0.1 for _ in range(parts)]
         shares = [(total * Decimal(w / sum(weights))).quantize(CENT) for w in weights[:-1]]
@@ -87,10 +98,10 @@ class _Simulation:
 
     # --- the business -----------------------------------------------------
 
-    def record(self, name: str, type_: str, cost: Decimal, acquired: date) -> _Record:
-        rec = _Record(len(self.records), name, type_, cost, acquired)
-        self.records.append(rec)
-        return rec
+    def add(self, name: str, type_: str, cost: Decimal, acquired: date) -> _Entry:
+        entry = _Entry(len(self.entries), name, type_, cost, acquired)
+        self.entries.append(entry)
+        return entry
 
     def buy(self, day: date) -> None:
         kind = self.pick(self.profile.buy_mix)
@@ -101,8 +112,8 @@ class _Simulation:
         match kind:
             case EntryKind.EXPENSE:
                 type_ = self.rng.choice(sorted(names.EXPENSES))
-                rec = self.record(self.rng.choice(names.EXPENSES[type_]), type_, cost, day)
-                rec.status = "Complete"
+                entry = self.add(self.rng.choice(names.EXPENSES[type_]), type_, cost, day)
+                entry.status = "Complete"
             case EntryKind.LOT:
                 self.lot(cost, day)
             case EntryKind.SEALED:
@@ -116,31 +127,31 @@ class _Simulation:
         return names.card_name(card_set, card, hand_typed=self.chance(0.15))
 
     def card(self, kind: EntryKind, cost: Decimal, day: date, name: str | None = None) -> None:
-        rec = self.record(name or self.card_name(), _TYPE_LABELS[kind], cost, day)
+        entry = self.add(name or self.card_name(), _TYPE_LABELS[kind], cost, day)
         ready = day
         if kind == EntryKind.SINGLE and self.chance(self.profile.graded_share):
             submitted = day + self.days((3, 30))
             returned = submitted + self.days(self.profile.grading_days)
             if submitted > self.profile.end:
-                rec.status = "Ready to be Graded"
+                entry.status = "Ready to be Graded"
                 return
             if returned > self.profile.end:
-                rec.status = "In-Grading (Fees not included)"
+                entry.status = "In-Grading (Fees not included)"
                 return
-            rec.type = _TYPE_LABELS[EntryKind.SLAB]
-            rec.cost += self.profile.grading_fee
+            entry.type = _TYPE_LABELS[EntryKind.SLAB]
+            entry.cost += self.profile.grading_fee
             self.cash_invested += self.profile.grading_fee
             ready = returned
-        self.leave(rec, ready, self.profile.card_exits)
+        self.leave(entry, ready, self.profile.single_and_slab_exits)
 
     def sealed(self, cost: Decimal, day: date, card_set: names.CardSet) -> None:
         product = self.rng.choice(names.SEALED_PRODUCTS)
         name = names.sealed_name(card_set, product, hand_typed=self.chance(0.15))
-        rec = self.record(name, _TYPE_LABELS[EntryKind.SEALED], cost, day)
-        self.leave(rec, day, self.profile.sealed_exits, card_set)
+        entry = self.add(name, _TYPE_LABELS[EntryKind.SEALED], cost, day)
+        self.leave(entry, day, self.profile.sealed_exits, card_set)
 
     def lot(self, cost: Decimal, day: date) -> None:
-        rec = self.record(self.rng.choice(names.LOT_NAMES), "Lot", cost, day)
+        entry = self.add(self.rng.choice(names.LOT_NAMES), "Lot", cost, day)
         count = self.rng.randint(*self.profile.items_per_lot)
         dates = sorted(day + self.days((1, 60)) for _ in range(count))
         dates = [d for d in dates if d <= self.profile.end]
@@ -148,55 +159,55 @@ class _Simulation:
             return
         full = len(dates) == count and self.chance(self.profile.fully_itemized_share)
         itemized = cost if full else (cost * Decimal(self.rng.uniform(0.4, 0.8))).quantize(CENT)
-        for when, share in zip(dates, self.split(itemized, len(dates)), strict=True):
+        for when, share in zip(dates, self.allocate(itemized, len(dates)), strict=True):
             self.card(EntryKind.SINGLE, share, when)
-        rec.cost = cost - itemized
-        rec.status = "Complete" if full else "Inventory"
+        entry.cost = cost - itemized
+        entry.status = "Complete" if full else "Inventory"
 
     def leave(
         self,
-        rec: _Record,
+        entry: _Entry,
         ready: date,
-        exits: dict[str, float],
+        exits: dict[Exit, float],
         card_set: names.CardSet | None = None,
     ) -> None:
         """Decide how and when an Item leaves the business, if it does."""
         held = 1 - sum(exits.values())
-        outcome = self.pick({**exits, "held": held})
-        if outcome == "held":
-            rec.status = self.held_status(rec)
+        outcome = self.pick({**exits, Exit.HELD: held})
+        if outcome == Exit.HELD:
+            entry.status = self.held_status(entry)
             return
         hold = self.profile.long_days_held if self.chance(self.profile.long_hold_share) else None
         moved = ready + self.days(hold or self.profile.usual_days_held)
         if moved > self.profile.end:
             return  # still in Inventory when the export was taken
-        rec.moved = moved
+        entry.moved = moved
         match outcome:
-            case "sold":
-                rec.sell = self.sale_price(rec)
+            case Exit.SOLD:
+                entry.sell = self.sale_price(entry)
                 whatnot = self.chance(self.profile.whatnot_label_share)
-                rec.status = "Sold via Whatnot" if whatnot else "Sold"
-            case "lost":
-                rec.status = "Lost"
-            case "traded":
-                rec.status = "Traded"
-                self.trade(rec.cost, moved)
-            case "ripped":
-                rec.status = "Ripped"
+                entry.status = "Sold via Whatnot" if whatnot else "Sold"
+            case Exit.LOST:
+                entry.status = "Lost"
+            case Exit.TRADED:
+                entry.status = "Traded"
+                self.trade(entry.cost, moved)
+            case Exit.RIPPED:
+                entry.status = "Ripped"
                 pulls = self.rng.randint(*self.profile.pulls_per_rip)
-                for share in self.split(rec.cost, pulls):
+                for share in self.allocate(entry.cost, pulls):
                     self.card(EntryKind.SINGLE, share, moved, self.card_name(card_set))
 
-    def held_status(self, rec: _Record) -> str:
-        early = rec.acquired < date(2025, 1, 1)
-        if rec.type == "Sealed" and early and self.chance(self.profile.unverified_sealed_share):
+    def held_status(self, entry: _Entry) -> str:
+        early = entry.acquired < date(2025, 1, 1)
+        if entry.type == "Sealed" and early and self.chance(self.profile.unverified_sealed_share):
             return "NULL"
-        if self.chance(self.profile.personal_collection_share):
+        if self.chance(self.profile.holding_share):
             return "Personal Collection"
         return "Inventory"
 
-    def sale_price(self, rec: _Record) -> Decimal:
-        if rec.cost == 0:  # a Zeroed Out Item still sells for something
+    def sale_price(self, entry: _Entry) -> Decimal:
+        if entry.cost == 0:  # a Zeroed Out Item still sells for something
             return self.money(self.profile.cost[EntryKind.SINGLE])
         p = self.profile
         if self.chance(p.loss_share):
@@ -205,7 +216,7 @@ class _Simulation:
             markup = p.big_markup
         else:
             markup = p.usual_markup
-        return (rec.cost * Decimal(self.rng.uniform(*markup))).quantize(CENT, ROUND_HALF_UP)
+        return (entry.cost * Decimal(self.rng.uniform(*markup))).quantize(CENT, ROUND_HALF_UP)
 
     def trade(self, basis: Decimal, day: date) -> None:
         """Received Items share the given-up basis (Trade Allocation), possibly one at $0."""
@@ -213,14 +224,14 @@ class _Simulation:
         if two and self.chance(self.profile.zeroed_out_share):
             shares = [basis, Decimal("0.00")]
         else:
-            shares = self.split(basis, 2 if two else 1)
+            shares = self.allocate(basis, 2 if two else 1)
         for share in shares:
             kind = EntryKind.SLAB if self.chance(0.2) else EntryKind.SINGLE
             self.card(kind, share, day)
 
     def run(self) -> None:
         span = (self.profile.end - self.profile.start).days
-        while len(self.records) < self.profile.entries:
+        while len(self.entries) < self.profile.entries:
             self.buy(self.profile.start + timedelta(days=self.rng.randint(0, span)))
 
 
@@ -234,31 +245,33 @@ def _date_text(day: date | None) -> str:
 
 
 # Date Moved has been recorded since 2026; earlier disposals are Pre-Tracking History.
+# The same date as ingest.TRACKING_STARTED, written out again so the answer key
+# stays an independent check on the importer.
 DATE_MOVED_RECORDED_FROM = date(2026, 1, 1)
 _DISPOSED = {"Sold", "Sold via Whatnot", "Traded", "Ripped", "Lost"}
 
 
-def _sold_in_tracking(rec: _Record) -> bool:
-    return rec.status.startswith("Sold") and rec.moved >= DATE_MOVED_RECORDED_FROM
+def _sold_in_tracking(entry: _Entry) -> bool:
+    return entry.status.startswith("Sold") and entry.moved >= DATE_MOVED_RECORDED_FROM
 
 
-def _plant(sim: _Simulation, records: list[_Record]) -> None:
+def _plant(sim: _Simulation, entries: list[_Entry]) -> None:
     """Mark rows to carry the data problems the real ledger is known to have."""
     p = sim.profile
 
     def mark(rule, eligible, share: float | None = None, count: int | None = None):
-        pool = [r for r in records if r.plant is None and eligible(r)]
+        pool = [r for r in entries if r.plant is None and eligible(r)]
         k = count if count is not None else round(share * len(pool))
         chosen = sim.rng.sample(pool, min(k, len(pool)))
         for r in chosen:
             r.plant = rule
         return chosen
 
-    mark("sold_without_price", _sold_in_tracking, p.sold_without_price_share)
-    for r in mark("rounding", _sold_in_tracking, p.rounding_share):
+    mark(Plant.SOLD_WITHOUT_PRICE, _sold_in_tracking, p.sold_without_price_share)
+    for r in mark(Plant.ROUNDING, _sold_in_tracking, p.rounding_share):
         r.profit_error = sim.rng.choice([CENT, -CENT])
     mark(
-        "disposed_without_date",
+        Plant.DISPOSED_WITHOUT_DATE,
         lambda r: (
             r.status in _DISPOSED
             and r.moved >= DATE_MOVED_RECORDED_FROM
@@ -266,52 +279,58 @@ def _plant(sim: _Simulation, records: list[_Record]) -> None:
         ),
         p.disposed_without_date_share,
     )
-    for r in mark("ignored_sell_price", lambda r: r.status == "Traded", p.ignored_sell_price_share):
+    for r in mark(
+        Plant.IGNORED_SELL_PRICE, lambda r: r.status == "Traded", p.ignored_sell_price_share
+    ):
         r.stray_sell = sim.money(p.cost[EntryKind.SINGLE])
-    mark("blank_type", lambda r: True, count=max(1, p.entries * p.blank_type_per_1000 // 1000))
+    mark(Plant.BLANK_TYPE, lambda r: True, count=max(1, p.entries * p.blank_type_per_1000 // 1000))
 
 
-def _written_date_moved(rec: _Record) -> date | None:
-    if rec.moved is None or rec.moved < DATE_MOVED_RECORDED_FROM:
+def _written_date_moved(entry: _Entry) -> date | None:
+    if entry.moved is None or entry.moved < DATE_MOVED_RECORDED_FROM:
         return None
-    return None if rec.plant == "disposed_without_date" else rec.moved
+    return None if entry.plant == Plant.DISPOSED_WITHOUT_DATE else entry.moved
 
 
-def _written_sell_price(rec: _Record) -> Decimal | None:
-    if rec.plant == "sold_without_price":
+def _written_sell_price(entry: _Entry) -> Decimal | None:
+    if entry.plant == Plant.SOLD_WITHOUT_PRICE:
         return None
-    return rec.sell if rec.sell is not None else rec.stray_sell
+    return entry.sell if entry.sell is not None else entry.stray_sell
 
 
-def _expected_issues(rec: _Record) -> list[str]:
-    """The Issues the importer should report for this row (Rule names in ingest.py)."""
-    if rec.plant == "blank_type":
+def _expected_issues(entry: _Entry) -> list[str]:
+    """The Issues the importer should report for this row.
+
+    Rule names are written as text, not taken from ingest.Rule, so the answer
+    key stays an independent check on the importer.
+    """
+    if entry.plant == Plant.BLANK_TYPE:
         return ["invalid_cell"]
-    if rec.plant == "sold_without_price":
+    if entry.plant == Plant.SOLD_WITHOUT_PRICE:
         return ["sold_without_price"]
     issues = []
-    if rec.status in _DISPOSED and _written_date_moved(rec) is None:
-        before = rec.acquired < DATE_MOVED_RECORDED_FROM
+    if entry.status in _DISPOSED and _written_date_moved(entry) is None:
+        before = entry.acquired < DATE_MOVED_RECORDED_FROM
         issues.append("pre_tracking_history" if before else "disposed_without_date")
-    if rec.plant == "ignored_sell_price":
+    if entry.plant == Plant.IGNORED_SELL_PRICE:
         issues.append("ignored_sell_price")
     return issues
 
 
-def _row(rec: _Record, row_id: str) -> dict[str, str]:
-    sell = _written_sell_price(rec)
+def _row(entry: _Entry, row_id: str) -> dict[str, str]:
+    sell = _written_sell_price(entry)
     return {
-        "Name / Set": rec.name,
-        "Date Acquired": _date_text(rec.acquired),
-        "Date Moved": _date_text(_written_date_moved(rec)),
+        "Name / Set": entry.name,
+        "Date Acquired": _date_text(entry.acquired),
+        "Date Moved": _date_text(_written_date_moved(entry)),
         "ID": row_id,
-        "My Cost": _money_text(rec.cost),
+        "My Cost": _money_text(entry.cost),
         "Notes": "",
         # Notion's formula: Sell Price (blank counts as 0) minus My Cost.
-        "Profit": _money_text((sell or 0) - rec.cost + rec.profit_error),
+        "Profit": _money_text((sell or 0) - entry.cost + entry.profit_error),
         "Sell Price": "" if sell is None else _money_text(sell),
-        "Status": rec.status,
-        "Type": "" if rec.plant == "blank_type" else rec.type,
+        "Status": entry.status,
+        "Type": "" if entry.plant == Plant.BLANK_TYPE else entry.type,
     }
 
 
@@ -332,7 +351,7 @@ _HELD = {
 
 
 def _totals(
-    records: list[_Record], profile: BusinessProfile
+    entries: list[_Entry], profile: BusinessProfile
 ) -> tuple[dict[int, Decimal], dict[str, Decimal]]:
     """Realized Profit per year and Inventory Value per state, as the ledger records them.
 
@@ -342,8 +361,8 @@ def _totals(
     years = range(profile.start.year, profile.end.year + 1)
     profit = dict.fromkeys(years, Decimal("0.00"))
     inventory = dict.fromkeys(dict.fromkeys(_HELD.values()), Decimal("0.00"))
-    for r in records:
-        if r.plant in ("blank_type", "sold_without_price"):
+    for r in entries:
+        if r.plant in (Plant.BLANK_TYPE, Plant.SOLD_WITHOUT_PRICE):
             continue
         moved = _written_date_moved(r)
         if moved is not None and r.status.startswith("Sold"):
@@ -377,7 +396,7 @@ def generate_ledger(seed: int, profile: BusinessProfile | None = None) -> Genera
     """A synthetic ledger export: the same seed always gives the same ledger."""
     sim = _Simulation(random.Random(seed), profile or BusinessProfile())
     sim.run()
-    ordered: list[_Record | None] = sorted(sim.records, key=lambda r: (r.acquired, r.seq))
+    ordered: list[_Entry | None] = sorted(sim.entries, key=lambda r: (r.acquired, r.seq))
     _plant(sim, [r for r in ordered if r is not None])
 
     p = sim.profile
@@ -386,18 +405,18 @@ def generate_ledger(seed: int, profile: BusinessProfile | None = None) -> Genera
         ordered.insert(slot, None)
 
     rows, issues, empty_rows, rounding = [], [], [], []
-    for number, rec in enumerate(ordered, start=1):
+    for number, entry in enumerate(ordered, start=1):
         row_id = str(number)
-        if rec is None:
+        if entry is None:
             rows.append(_empty_row(row_id))
             empty_rows.append(row_id)
             continue
-        rows.append(_row(rec, row_id))
-        issues.extend((row_id, rule) for rule in _expected_issues(rec))
-        if rec.plant == "rounding":
+        rows.append(_row(entry, row_id))
+        issues.extend((row_id, rule) for rule in _expected_issues(entry))
+        if entry.plant == Plant.ROUNDING:
             rounding.append(row_id)
 
-    profit, inventory = _totals(sim.records, p)
+    profit, inventory = _totals(sim.entries, p)
     answers = AnswerKey(
         cash_invested=sim.cash_invested,
         realized_profit=profit,

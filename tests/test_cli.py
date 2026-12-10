@@ -1,4 +1,4 @@
-"""Phase 3, seam 3: the `tcg-bank import` command."""
+"""The `tcg-bank` command line: import and generate."""
 
 import codecs
 import json
