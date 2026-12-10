@@ -1,9 +1,16 @@
-"""Phase 3, seam 3: the `tcg-bank import` command."""
+"""The `tcg-bank` command line: import and generate."""
+
+import codecs
+import json
+from datetime import date
+from decimal import Decimal
 
 import pytest
 from factories import write_export
 
 from tcg_bank.cli import main
+from tcg_bank.domain import State, inventory_value, realized_profit
+from tcg_bank.ingest import parse_ledger, profit_gap, read_ledger_rows
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +62,51 @@ def test_undated_disposal_acquired_in_2026_is_listed_as_an_issue(tmp_path, capsy
     out = capsys.readouterr().out
     assert "Pre-Tracking History: 1 Disposed Items with no Date Moved" in out
     assert "Issues:\n  disposed_without_date: 1" in out
+
+
+def test_generate_writes_a_ledger_and_answer_key_that_import_cleanly(tmp_path, capsys):
+    out = tmp_path / "demo.csv"
+
+    assert main(["generate", "--seed", "42", "--entries", "500", "--out", str(out)]) == 0
+
+    answers = json.loads((tmp_path / "demo.answers.json").read_text())
+    assert answers["seed"] == 42
+    assert out.read_bytes().startswith(codecs.BOM_UTF8)  # like a real Notion export
+    capsys.readouterr()
+
+    assert main(["import", str(out), "--year", "2026"]) == 0
+
+    expected = Decimal(answers["realized_profit"]["2026"])
+    assert f"Realized Profit 2026: ${expected:,.2f}" in capsys.readouterr().out
+
+
+def test_a_generated_export_reads_back_to_every_total_in_its_answer_key(tmp_path):
+    out = tmp_path / "demo.csv"
+    main(["generate", "--seed", "13", "--out", str(out)])
+    key = json.loads((tmp_path / "demo.answers.json").read_text())
+
+    rows = read_ledger_rows(out)
+    result = parse_ledger(rows)
+
+    found = sorted([i.row_id, i.rule] for i in result.issues)
+    assert found == sorted([i["row_id"], i["rule"]] for i in key["issues"])
+    for year, expected in key["realized_profit"].items():
+        start, end = date(int(year), 1, 1), date(int(year), 12, 31)
+        assert realized_profit(result.entries, start, end) == Decimal(expected)
+    inventory = inventory_value(result.entries)
+    assert {state.value: inventory[state] for state in inventory} == {
+        state: Decimal(value) for state, value in key["inventory_value"].items()
+    }
+    unverified = [e.id for e in result.entries if e.status.state == State.UNVERIFIED]
+    assert sorted(unverified) == sorted(key["unverified"])
+    [rounding] = [
+        line
+        for line in profit_gap(rows, date(2026, 1, 1), date(2026, 12, 31)).lines
+        if line.cause == "rounding"
+    ]
+    assert sorted(rounding.row_ids) == sorted(key["rounding"])
+    imported = {e.id for e in result.entries}
+    assert key["empty_rows"] and imported.isdisjoint(key["empty_rows"])
 
 
 def test_importing_the_same_export_again_saves_nothing_new(tmp_path, capsys):
