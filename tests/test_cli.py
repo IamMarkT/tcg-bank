@@ -1,5 +1,9 @@
 """Phase 3, seam 3: the `tcg-bank import` command."""
 
+import codecs
+import json
+from decimal import Decimal
+
 import pytest
 from factories import write_export
 
@@ -55,6 +59,22 @@ def test_undated_disposal_acquired_in_2026_is_listed_as_an_issue(tmp_path, capsy
     out = capsys.readouterr().out
     assert "Pre-Tracking History: 1 Disposed Items with no Date Moved" in out
     assert "Issues:\n  disposed_without_date: 1" in out
+
+
+def test_generate_writes_a_ledger_and_answer_key_that_import_cleanly(tmp_path, capsys):
+    out = tmp_path / "demo.csv"
+
+    assert main(["generate", "--seed", "42", "--entries", "500", "--out", str(out)]) == 0
+
+    answers = json.loads((tmp_path / "demo.answers.json").read_text())
+    assert answers["seed"] == 42
+    assert out.read_bytes().startswith(codecs.BOM_UTF8)  # like a real Notion export
+    capsys.readouterr()
+
+    assert main(["import", str(out), "--year", "2026"]) == 0
+
+    expected = Decimal(answers["realized_profit"]["2026"])
+    assert f"Realized Profit 2026: ${expected:,.2f}" in capsys.readouterr().out
 
 
 def test_importing_the_same_export_again_saves_nothing_new(tmp_path, capsys):

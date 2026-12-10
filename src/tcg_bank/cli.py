@@ -1,6 +1,7 @@
 """The tcg-bank command line.
 
     uv run tcg-bank import the_bank.csv
+    uv run tcg-bank generate --seed 42 --out demo.csv
 
 The database lives at data/tcg_bank.db unless TCG_BANK_DB names another file.
 """
@@ -16,6 +17,8 @@ from sqlmodel import Session
 
 from tcg_bank.ingest import ProfitGap, Rule, profit_gap, read_ledger_rows
 from tcg_bank.storage import ImportSummary, connect, store_import
+from tcg_bank.synthetic import BusinessProfile, generate_ledger
+from tcg_bank.synthetic.export import write_generated
 
 DEFAULT_DB = Path("data/tcg_bank.db")
 
@@ -79,5 +82,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--year", type=int, default=date.today().year, help="year to reconcile profit for"
     )
 
+    generate_cmd = commands.add_parser("generate", help="write a synthetic ledger export")
+    generate_cmd.add_argument("--seed", type=int, default=42, help="same seed, same ledger")
+    generate_cmd.add_argument("--entries", type=int, default=BusinessProfile.entries)
+    generate_cmd.add_argument("--out", type=Path, default=Path("demo.csv"))
+
     args = parser.parse_args(argv)
+    if args.command == "generate":
+        return _generate(args.seed, args.entries, args.out)
     return _import(args.path, args.year)
+
+
+def _generate(seed: int, entries: int, out: Path) -> int:
+    ledger = generate_ledger(seed, BusinessProfile(entries=entries))
+    key = write_generated(ledger, out, seed)
+    print(f"Wrote {len(ledger.rows)} rows to {out} and the answer key to {key}")
+    return 0
