@@ -199,7 +199,7 @@ class _Simulation:
                     self.card(EntryKind.SINGLE, share, moved, self.card_name(card_set))
 
     def held_status(self, entry: _Entry) -> str:
-        early = entry.acquired < date(2025, 1, 1)
+        early = entry.acquired < DATE_MOVED_RECORDED_FROM  # recorded before tracking began
         if entry.type == "Sealed" and early and self.chance(self.profile.unverified_sealed_share):
             return "NULL"
         if self.chance(self.profile.holding_share):
@@ -382,6 +382,7 @@ class AnswerKey:
     issues: tuple[tuple[str, str], ...]  # (row ID, rule) the importer should report
     empty_rows: tuple[str, ...]
     rounding: tuple[str, ...]  # rows whose stored Profit is a cent off
+    unverified: tuple[str, ...]  # Sealed Items not yet confirmed to be owned
     realized_profit: dict[int, Decimal]  # per year
     inventory_value: dict[str, Decimal]  # per held state
 
@@ -404,7 +405,7 @@ def generate_ledger(seed: int, profile: BusinessProfile | None = None) -> Genera
     for slot in sorted(sim.rng.sample(range(len(ordered) + 1), empties), reverse=True):
         ordered.insert(slot, None)
 
-    rows, issues, empty_rows, rounding = [], [], [], []
+    rows, issues, empty_rows, rounding, unverified = [], [], [], [], []
     for number, entry in enumerate(ordered, start=1):
         row_id = str(number)
         if entry is None:
@@ -415,6 +416,8 @@ def generate_ledger(seed: int, profile: BusinessProfile | None = None) -> Genera
         issues.extend((row_id, rule) for rule in _expected_issues(entry))
         if entry.plant == Plant.ROUNDING:
             rounding.append(row_id)
+        if entry.status == "NULL":
+            unverified.append(row_id)
 
     profit, inventory = _totals(sim.entries, p)
     answers = AnswerKey(
@@ -424,5 +427,6 @@ def generate_ledger(seed: int, profile: BusinessProfile | None = None) -> Genera
         issues=tuple(issues),
         empty_rows=tuple(empty_rows),
         rounding=tuple(rounding),
+        unverified=tuple(unverified),
     )
     return GeneratedLedger(rows, answers)

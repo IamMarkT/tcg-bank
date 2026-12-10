@@ -61,7 +61,7 @@ class BusinessProfile:
         default_factory=lambda: {Exit.SOLD: 0.25, Exit.TRADED: 0.25, Exit.RIPPED: 0.25}
     )
     holding_share: float = 0.10  # of held Items
-    unverified_sealed_share: float = 0.30  # of held Sealed bought before 2025
+    unverified_sealed_share: float = 0.50  # of held Sealed bought before tracking began
     usual_days_held: tuple[int, int] = (7, 56)
     long_days_held: tuple[int, int] = (57, 180)
     long_hold_share: float = 0.20
